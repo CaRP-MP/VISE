@@ -21,6 +21,8 @@ struct GameNativeCallCtx {
 using GameNativeHandler = void (*)(GameNativeCallCtx*);
 
 constexpr std::size_t kMaxArgs = 32u;
+// PED::_CREATE_PED_OUTFIT rejects |x| or |y| at or beyond this bound.
+constexpr float kSpawnCoordLimit = 32768.0f;
 
 float pos_x(uint64_t lo) noexcept
 {
@@ -96,6 +98,12 @@ vise_status_t ped_spawn_native(void* user, NativeCallContext& ctx) noexcept
         !std::isfinite(z) || !std::isfinite(heading)) {
         return VISE_ERR_INVALID_ARG;
     }
+    // The game's validator refuses these coordinates, so report the refusal
+    // without submitting a call the game would ignore.
+    if (std::fabs(x) >= kSpawnCoordLimit || std::fabs(y) >= kSpawnCoordLimit) {
+        ctx.set_return_i32(0);
+        return VISE_OK;
+    }
 
     // Ask streaming to bring the model in. A model that is not ready yet can
     // still be spawned; the game finishes the request on its own.
@@ -131,7 +139,9 @@ vise_status_t ped_spawn_native(void* user, NativeCallContext& ctx) noexcept
         return VISE_ERR_INTERNAL;
     }
 
-    ctx.set_return_i32(1);
+    // _CREATE_PED_OUTFIT returns its u64 async task handle; zero means no
+    // request was queued, which the header reports as 0.
+    ctx.set_return_i32(task != 0u ? 1 : 0);
     return VISE_OK;
 }
 

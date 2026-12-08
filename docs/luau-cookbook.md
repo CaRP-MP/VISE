@@ -749,35 +749,152 @@ Before shipping your mod ZIP:
 local model = "0x..." -- a 64-bit model hash from ENTITY::GET_ENTITY_MODEL
 local ok = vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32",
                             model, x, y, z, heading)
--- 1 = the game accepted the request; 0 / an error = it did not
+-- 1 = the game queued the request; 0 / an error = it did not
 ```
 
-- The call does not block and does not return the ped. The game queues the spawn; poll `PED::GET_CLOSEST_PED` at the same point, then compare `ENTITY::GET_ENTITY_MODEL` with the model you asked for.
+- `x` and `y` must satisfy `|x| < 32768` and `|y| < 32768`; the game refuses anything outside that bound. The native returns `0` for those requests without calling the game.
+- The call does not block and does not return the ped. The game queues the spawn. Polling `PED::GET_CLOSEST_PED` at the same point and comparing `ENTITY::GET_ENTITY_MODEL` with the model you asked for **cannot reliably identify the spawned ped**: if an existing ped of the same model is closer, the poll selects that ped instead. Bind only a handle you already know, not one a poll guessed.
 - `STREAMING::REQUEST_MODEL` is called for you. A model that is still loading arrives later, so keep polling for a few seconds.
-- The ped is a normal ambient ped. Bind it to your own record, make it a mission entity if it must survive streaming, and `ENTITY::DELETE_ENTITY` it when the player leaves.
+- The ped is a normal ambient ped. If you have its handle from another source, make it a mission entity when it must survive streaming, and delete it when the player leaves.
 - The native is registered only on build `1.0.2.1`, where `PED::_CREATE_PED_OUTFIT` (`0x04BC8DC0`) and `STREAMING::REQUEST_MODEL` (`0x04461060`) are verified. On another build it is absent; check `vise.native.resolve("VISE::_CREATE_PED")`.
 
-A small loop that keeps three people alive near the player:
+A small loop that keeps at most three matching peds near the player. It tracks pending requests and the handles it has observed, and prunes missing or distant ones so replacement spawns can be submitted. The poll is a best-effort population check, not proof of which ped this script spawned:
 
 ```luau
-vise.on_tick(function(dt)
-    spawn_acc = spawn_acc + dt
-    if spawn_acc < 2.0 then return end
-    spawn_acc = 0.0
-    local px, py, pz = player_pos()
-    -- drop peds farther than 200 m
-    for handle, rec in pairs(live) do
-        local x, y, z = entity_coords(handle)
-        if x and (x - px) ^ 2 + (y - py) ^ 2 + (z - pz) ^ 2 > 200 ^ 2 then
-            vise.native.call("ENTITY::DELETE_ENTITY", "buf->", handle_buffer(handle))
+local MODEL = "0x..." -- the 64-bit ped model hash to keep nearby
+local MAX_PEDS = 3
+local SPAWN_INTERVAL = 2.0
+local SPAWN_RADIUS = 3.0
+local KEEP_RADIUS = 200.0
+
+local live: { [string]: boolean } = {}
+local live_count = 0
+local pending = {} -- spawn positions waiting for a ped to appear
+local spawn_acc = 0.0
+local poll_buf = buffer.create(16)
+local time = 0.0
+
+local function handle_buffer(handle: string)
+    local bytes = buffer.create(16)
+    buffer.writestring(bytes, 0, handle)
+    return bytes
+end
+
+local function player_pos(): (boolean, number, number, number)
+    local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+    if not ok or not vise.native.handle_valid(ped) then
+        return false, 0.0, 0.0, 0.0
+    end
+    local ok_pos, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", ped, true)
+    if not ok_pos then
+        return false, 0.0, 0.0, 0.0
+    end
+    return true, x, y, z
+end
+
+local function player_heading(): (boolean, number)
+    local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
+    if not ok or not vise.native.handle_valid(ped) then
+        return false, 0.0
+    end
+    local ok_heading, heading = pcall(vise.native.call, "ENTITY::GET_ENTITY_HEADING", "h->f32", ped)
+    if not ok_heading then
+        return false, 0.0
+    end
+    return true, heading
+end
+
+local function entity_coords(handle: string): (boolean, number, number, number)
+    if not vise.native.handle_valid(handle) then
+        return false, 0.0, 0.0, 0.0
+    end
+    local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", handle, true)
+    if not ok then
+        return false, 0.0, 0.0, 0.0
+    end
+    return true, x, y, z
+end
+
+local function observe_spawn(spot): boolean
+    local ok, found = pcall(vise.native.call, "PED::GET_CLOSEST_PED",
+        "v3,f32,b,b,buf,b,b,b,b->b",
+        spot.x, spot.y, spot.z, SPAWN_RADIUS, false, false, poll_buf,
+        false, false, false, false)
+    if not ok or not found then
+        return false
+    end
+    local handle = buffer.readstring(poll_buf, 0, 16)
+    if not vise.native.handle_valid(handle) then
+        return false
+    end
+    local ok_model, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", handle)
+    if not ok_model or model ~= MODEL then
+        return false
+    end
+    if not live[handle] then
+        live[handle] = true
+        live_count = live_count + 1
+    end
+    return true
+end
+
+local function cleanup(px: number, py: number, pz: number)
+    for handle in pairs(live) do
+        local ok_exists, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", handle)
+        local ok_coords, x, y, z = entity_coords(handle)
+        local too_far = ok_coords and (x - px) ^ 2 + (y - py) ^ 2 + (z - pz) ^ 2 > KEEP_RADIUS ^ 2
+        if not ok_exists or not exists or too_far then
+            if ok_exists and exists then
+                pcall(vise.native.call, "ENTITY::DELETE_ENTITY", "buf->", handle_buffer(handle))
+            end
             live[handle] = nil
+            live_count = live_count - 1
         end
     end
-    -- ask for one more, behind the player
-    local h = player_heading()
-    local x, y = px + math.sin(h) * 30.0, py - math.cos(h) * 30.0
-    vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, x, y, pz, h)
+end
+
+vise.on_tick(function(dt: number)
+    if not vise.native.available() then
+        return
+    end
+    local ok_pos, px, py, pz = player_pos()
+    if not ok_pos then
+        return
+    end
+    local ok_heading, heading = player_heading()
+    if not ok_heading then
+        return
+    end
+
+    time = time + dt
+    cleanup(px, py, pz)
+
+    -- Resolve pending requests; give up on one after five seconds.
+    for i = #pending, 1, -1 do
+        local spot = pending[i]
+        if observe_spawn(spot) or time - spot.at > 5.0 then
+            table.remove(pending, i)
+        end
+    end
+
+    spawn_acc = spawn_acc + dt
+    if spawn_acc < SPAWN_INTERVAL then
+        return
+    end
+    spawn_acc = 0.0
+    if #pending + live_count >= MAX_PEDS then
+        return
+    end
+
+    -- Ask for one behind the player.
+    local x = px + math.sin(heading) * 30.0
+    local y = py - math.cos(heading) * 30.0
+    local ok, accepted = pcall(vise.native.call, "VISE::_CREATE_PED",
+        "u64,v3,f32->i32", MODEL, x, y, pz, heading)
+    if ok and accepted == 1 then
+        pending[#pending + 1] = { x = x, y = y, z = pz, at = time }
+    end
 end)
 ```
 
-Living World does exactly this: the records and the simulation cover the whole city, and only the three nemeses nearest the player are peds. When the player leaves, the ped is deleted and the record keeps its last position. That is enough for a world that feels alive without simulating a hundred actors at once.
+The poll can still select an existing ped of the same model; that is why the loop treats `live` as "matching peds near the player", not as proof of ownership. If a mod must delete only the ped it created, it needs a handle from another source; this native does not provide one. Living World does this: the records and the simulation cover the whole city, and only the three nemeses nearest the player are peds. When the player leaves, the ped is deleted and the record keeps its last position. That is enough for a world that feels alive without simulating a hundred actors at once.

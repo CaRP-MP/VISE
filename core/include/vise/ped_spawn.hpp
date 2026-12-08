@@ -2,9 +2,10 @@
 
 // VISE::_CREATE_PED: asks the game to create one ped at a position, through
 // the same PED::_CREATE_PED_OUTFIT path vise-menu uses. The game queues the
-// spawn; this call only submits it and does not block. The script then finds
-// the ped near the requested point (GET_CLOSEST_PED + GET_ENTITY_MODEL) or
-// gives up after a few seconds.
+// spawn; this call only submits it and does not block. It cannot return or
+// identify the ped: polling GET_CLOSEST_PED and comparing GET_ENTITY_MODEL can
+// select an existing ped of the same model, so that poll is not proof of the
+// ped this call created.
 //
 // Why this exists: the spawn is only useful while the player is close enough
 // to see it. A world can keep a hundred people in its books, spawn the two or
@@ -14,12 +15,14 @@
 //   local ok = vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32",
 //                               model_hash, x, y, z, heading_radians)
 //   model_hash   the model's 64-bit hash as a hex string ("0x...") or number
-//   returns      1 when the game accepted the request, 0 when it did not
+//   x, y         must satisfy |x| < 32768 and |y| < 32768 (the game's bound)
+//   returns      1 when the game queued the request, 0 when it did not
 //
-// The ped arrives as a normal ambient ped. The caller binds it to a record,
-// makes it a mission entity if it must survive streaming, and deletes it when
-// the player leaves. The model is requested from streaming first; a model
-// that is still loading simply arrives later, so callers may retry.
+// The ped arrives as a normal ambient ped. This call supplies no handle, so a
+// caller can only make it a mission entity or delete it when it already has
+// that handle from another source. The model is requested from streaming
+// first; a model that is still loading simply arrives later, so callers may
+// retry.
 
 #include <vise.h>
 #include <vise/fault_guard.hpp>
