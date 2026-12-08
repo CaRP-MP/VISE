@@ -8,6 +8,7 @@
 #include <vise/native_registry.hpp>
 #include <vise/near_hook.hpp>
 #include <vise/offline_core.hpp>
+#include <vise/ped_spawn.hpp>
 #include <vise/process_scanner.hpp>
 #include <vise/profile.hpp>
 #include <vise/program_task_cache.hpp>
@@ -674,6 +675,52 @@ std::string offer_text_labels(const vise::core::TextLabelsHook& hook,
                                  vise::core::text_label_clear_native_name) != VISE_OK) {
         // Set without clear would leave words no script can take back.
         (void)registry.unregister_native(vise::core::text_label_set_native_hash);
+        state.game = {};
+        return "it could not be registered";
+    }
+    return {};
+}
+
+// VISE::_CREATE_PED turns itself off after a fault; this says where.
+void log_ped_spawn_fault(const char* step,
+                         const void* target,
+                         const vise::core::FaultReport& report) noexcept
+{
+    try {
+        log_runtime_fault(std::string(vise::core::ped_spawn_native_name) + ": game " + step +
+                              " faulted; ped creation is off until the game restarts",
+                          target, report);
+    } catch (...) {
+    }
+}
+
+// Registers VISE::_CREATE_PED when this profile's build has the two game
+// functions it calls at their verified addresses. Returns why the native is
+// not offered, or "" when it is.
+std::string offer_ped_spawn(uint64_t image_base,
+                            uint32_t image_size,
+                            vise::core::PedSpawnNative& state,
+                            vise::core::NativeRegistry& registry)
+{
+    // Both addresses are verified for 1.0.2.1 only; another build gets no
+    // native rather than a call into whatever now sits at these RVAs.
+    constexpr uint32_t create_ped_rva = 0x04BC8DC0u;   // PED::_CREATE_PED_OUTFIT
+    constexpr uint32_t request_model_rva = 0x04461060u; // STREAMING::REQUEST_MODEL
+    const uint64_t create_ped = image_base + create_ped_rva;
+    const uint64_t request_model = image_base + request_model_rva;
+    if (!is_exec_in_image_bounds(create_ped, image_base, image_size))
+        return "PED::_CREATE_PED_OUTFIT is not executable game code";
+    if (!is_exec_in_image_bounds(request_model, image_base, image_size))
+        return "STREAMING::REQUEST_MODEL is not executable game code";
+
+    state.game.create_ped = reinterpret_cast<void*>(create_ped);
+    state.game.request_model = reinterpret_cast<void*>(request_model);
+    state.thread_ready = &has_valid_title_thread_tls;
+    state.on_fault = &log_ped_spawn_fault;
+    if (registry.contains(vise::core::ped_spawn_native_hash) ||
+        registry.register_native(vise::core::ped_spawn_native_hash,
+                                 &vise::core::ped_spawn_native, &state,
+                                 vise::core::ped_spawn_native_name) != VISE_OK) {
         state.game = {};
         return "it could not be registered";
     }
@@ -2218,6 +2265,7 @@ private:
             vise::core::HudHintNative hud_hint_state{};
             vise::core::InteractionTextNative interaction_text_state{};
             vise::core::TextLabelsNative text_labels_state{};
+            vise::core::PedSpawnNative ped_spawn_state{};
             bool text_labels_offered = false;
             vise::core::NativeRegistry native_registry{};
             std::unordered_map<uint64_t, std::string_view> known_native_names;
@@ -2459,6 +2507,25 @@ private:
                     log(VISE_LOG_WARN, std::string(vise::core::text_label_set_native_name) +
                                            " not offered: " + refused);
                 }
+            }
+
+            // VISE::_CREATE_PED, one ped at a position, through the same
+            // PED::_CREATE_PED_OUTFIT path vise-menu uses. Offered on the
+            // build those two addresses were verified against.
+            if (matched_profile->build == "1.0.2.1") {
+                const std::string refused =
+                    offer_ped_spawn(matched_base, match->identity.image_size, ped_spawn_state,
+                                    native_registry);
+                if (refused.empty()) {
+                    log(VISE_LOG_INFO, std::string(vise::core::ped_spawn_native_name) +
+                                           " ready (PED::_CREATE_PED_OUTFIT)");
+                } else {
+                    log(VISE_LOG_WARN, std::string(vise::core::ped_spawn_native_name) +
+                                           " not offered: " + refused);
+                }
+            } else {
+                log(VISE_LOG_INFO, std::string(vise::core::ped_spawn_native_name) +
+                                       " not offered: only verified for build 1.0.2.1");
             }
 
             log(VISE_LOG_INFO,

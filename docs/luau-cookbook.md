@@ -738,3 +738,46 @@ Before shipping your mod ZIP:
 2. **Watcher size cap:** Confirm every `.luau` file is strictly `<= 65,536` bytes (`64 KiB`, default `VISE_LUAU_MAX_SOURCE_BYTES`).
 3. **Offline runtime & 8 MiB VM quota smoke test:** Load your script (plus any `scripts/lib/` dependencies) in `vise-offline-demo.exe --watch ./scripts` and step a few ticks to confirm zero load errors and zero `Luau VM memory budget exceeded` rejections.
 4. **Never bundle VISE binaries or user configs:** Do not ship `xinput1_4.dll`, `vise_core.dll`, `vise.ini`, or `plugins/vise-menu-settings.json` inside a mod ZIP.
+
+---
+
+## 9. Creating a Ped
+
+`VISE::_CREATE_PED` asks the game to create one ped at a point. It is for the few people a mod needs to show, not for filling the map: spawn what the player can reach, and let the rest live in your own records.
+
+```luau
+local model = "0x..." -- a 64-bit model hash from ENTITY::GET_ENTITY_MODEL
+local ok = vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32",
+                            model, x, y, z, heading)
+-- 1 = the game accepted the request; 0 / an error = it did not
+```
+
+- The call does not block and does not return the ped. The game queues the spawn; poll `PED::GET_CLOSEST_PED` at the same point, then compare `ENTITY::GET_ENTITY_MODEL` with the model you asked for.
+- `STREAMING::REQUEST_MODEL` is called for you. A model that is still loading arrives later, so keep polling for a few seconds.
+- The ped is a normal ambient ped. Bind it to your own record, make it a mission entity if it must survive streaming, and `ENTITY::DELETE_ENTITY` it when the player leaves.
+- The native is registered only on build `1.0.2.1`, where `PED::_CREATE_PED_OUTFIT` (`0x04BC8DC0`) and `STREAMING::REQUEST_MODEL` (`0x04461060`) are verified. On another build it is absent; check `vise.native.resolve("VISE::_CREATE_PED")`.
+
+A small loop that keeps three people alive near the player:
+
+```luau
+vise.on_tick(function(dt)
+    spawn_acc = spawn_acc + dt
+    if spawn_acc < 2.0 then return end
+    spawn_acc = 0.0
+    local px, py, pz = player_pos()
+    -- drop peds farther than 200 m
+    for handle, rec in pairs(live) do
+        local x, y, z = entity_coords(handle)
+        if x and (x - px) ^ 2 + (y - py) ^ 2 + (z - pz) ^ 2 > 200 ^ 2 then
+            vise.native.call("ENTITY::DELETE_ENTITY", "buf->", handle_buffer(handle))
+            live[handle] = nil
+        end
+    end
+    -- ask for one more, behind the player
+    local h = player_heading()
+    local x, y = px + math.sin(h) * 30.0, py - math.cos(h) * 30.0
+    vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32", model, x, y, pz, h)
+end)
+```
+
+Living World does exactly this: the records and the simulation cover the whole city, and only the three nemeses nearest the player are peds. When the player leaves, the ped is deleted and the record keeps its last position. That is enough for a world that feels alive without simulating a hundred actors at once.
