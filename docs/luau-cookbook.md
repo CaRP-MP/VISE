@@ -754,24 +754,14 @@ local ok = vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32",
 
 - `x` and `y` must satisfy `|x| < 32768` and `|y| < 32768`; the game refuses anything outside that bound. The native returns `0` for those requests without calling the game.
 - The call does not block and does not return the ped. The game queues the spawn. Polling `PED::GET_CLOSEST_PED` at the same point and comparing `ENTITY::GET_ENTITY_MODEL` with the model you asked for **cannot reliably identify the spawned ped**: if an existing ped of the same model is closer, the poll selects that ped instead. Bind only a handle you already know, not one a poll guessed.
-- `STREAMING::REQUEST_MODEL` is called for you. A model that is still loading arrives later, so keep polling for a few seconds.
+- `STREAMING::REQUEST_MODEL` is called for you. A model that is still loading arrives later; the call itself only queues the request.
 - The ped is a normal ambient ped. If you have its handle from another source, make it a mission entity when it must survive streaming, and delete it when the player leaves.
 - The native is registered only on build `1.0.2.1`, where `PED::_CREATE_PED_OUTFIT` (`0x04BC8DC0`) and `STREAMING::REQUEST_MODEL` (`0x04461060`) are verified. On another build it is absent; check `vise.native.resolve("VISE::_CREATE_PED")`.
 
-A small loop that keeps at most three matching peds near the player. It tracks accepted requests and the handles it has observed, stops tracking missing or distant matches so replacement spawns can be submitted, and never deletes a ped it did not create. The poll is a best-effort population check, not proof of which ped this script spawned:
+A complete request: press F7 to ask for one ped 30 m behind the player.
 
 ```luau
-local MODEL = "0x..." -- the 64-bit ped model hash to keep nearby
-local MAX_PEDS = 3
-local SPAWN_INTERVAL = 2.0
-local SPAWN_RADIUS = 3.0
-local KEEP_RADIUS = 200.0
-
-local live: { [string]: boolean } = {}
-local live_count = 0
-local pending = {} -- accepted spawn requests waiting for a distinct ped
-local spawn_acc = 0.0
-local poll_buf = buffer.create(16)
+local MODEL = "0x4BEC7AD8E68C98D3" -- vise-validate: model-hash -- a_m_y_skater_01
 
 local function player_pos(): (boolean, number, number, number)
     local ok, ped = pcall(vise.native.call, "PLAYER::PLAYER_PED_ID", "->h")
@@ -797,57 +787,8 @@ local function player_heading(): (boolean, number)
     return true, heading
 end
 
-local function entity_coords(handle: string): (boolean, number, number, number)
-    if not vise.native.handle_valid(handle) then
-        return false, 0.0, 0.0, 0.0
-    end
-    local ok, x, y, z = pcall(vise.native.call, "ENTITY::GET_ENTITY_COORDS", "h,b->v3", handle, true)
-    if not ok then
-        return false, 0.0, 0.0, 0.0
-    end
-    return true, x, y, z
-end
-
-local function observe_spawn(spot): boolean
-    local ok, found = pcall(vise.native.call, "PED::GET_CLOSEST_PED",
-        "v3,f32,b,b,buf,b,b,b,b->b",
-        spot.x, spot.y, spot.z, SPAWN_RADIUS, false, false, poll_buf,
-        false, false, false, false)
-    if not ok or not found then
-        return false
-    end
-    local handle = buffer.readstring(poll_buf, 0, 16)
-    if not vise.native.handle_valid(handle) then
-        return false
-    end
-    local ok_model, model = pcall(vise.native.call, "ENTITY::GET_ENTITY_MODEL", "h->u64", handle)
-    if not ok_model or model ~= MODEL then
-        return false
-    end
-    -- An already tracked handle does not resolve another accepted request.
-    if live[handle] then
-        return false
-    end
-    live[handle] = true
-    live_count = live_count + 1
-    return true
-end
-
-local function cleanup(px: number, py: number, pz: number)
-    for handle in pairs(live) do
-        local ok_exists, exists = pcall(vise.native.call, "ENTITY::DOES_ENTITY_EXIST", "h->b", handle)
-        local ok_coords, x, y, z = entity_coords(handle)
-        local too_far = ok_coords and (x - px) ^ 2 + (y - py) ^ 2 + (z - pz) ^ 2 > KEEP_RADIUS ^ 2
-        if not ok_exists or not exists or too_far then
-            -- Observed peds are not owned, so stop tracking them instead of deleting.
-            live[handle] = nil
-            live_count = live_count - 1
-        end
-    end
-end
-
-vise.on_tick(function(dt: number)
-    if not vise.native.available() then
+vise.on_tick(function(_dt: number)
+    if not vise.native.available() or not vise.input.just_pressed("F7") then
         return
     end
     local ok_pos, px, py, pz = player_pos()
@@ -858,35 +799,14 @@ vise.on_tick(function(dt: number)
     if not ok_heading then
         return
     end
-
-    cleanup(px, py, pz)
-
-    -- A distinct observed handle resolves one accepted request. A timeout does
-    -- not cancel a request the game already accepted, so the reservation stays.
-    for i = #pending, 1, -1 do
-        if observe_spawn(pending[i]) then
-            table.remove(pending, i)
-        end
-    end
-
-    spawn_acc = spawn_acc + dt
-    if spawn_acc < SPAWN_INTERVAL then
-        return
-    end
-    spawn_acc = 0.0
-    if #pending + live_count >= MAX_PEDS then
-        return
-    end
-
-    -- Ask for one behind the player.
     local x = px + math.sin(heading) * 30.0
     local y = py - math.cos(heading) * 30.0
     local ok, accepted = pcall(vise.native.call, "VISE::_CREATE_PED",
         "u64,v3,f32->i32", MODEL, x, y, pz, heading)
-    if ok and accepted == 1 then
-        pending[#pending + 1] = { x = x, y = y, z = pz }
+    if ok and accepted ~= 1 then
+        vise.log("ped spawn request refused")
     end
 end)
 ```
 
-The poll can still select an existing ped of the same model; that is why the loop treats `live` as "matching peds near the player", not as proof of ownership. It stops tracking distant matches but never deletes them, because the script does not own them. If a mod must delete only the ped it created, it needs a handle from another source; this native does not provide one. Living World does this: the records and the simulation cover the whole city, and only the three nemeses nearest the player are peds. When the player leaves, the ped is deleted and the record keeps its last position. That is enough for a world that feels alive without simulating a hundred actors at once.
+This recipe does not track a population or delete peds. `VISE::_CREATE_PED` cannot prove which ped it created, so a loop that counts poll matches is only a best-effort population check, not ownership; it cannot enforce a strict nearby-ped cap. Keep your own records and handles outside this native. Living World does this: the records and the simulation cover the whole city, and only the three nemeses nearest the player are peds. When the player leaves, the ped is deleted and the record keeps its last position. That is enough for a world that feels alive without simulating a hundred actors at once.
