@@ -48,7 +48,8 @@ void fake_create_ped(Ctx* ctx)
 
 void fault_handler(Ctx*)
 {
-    *reinterpret_cast<volatile int*>(nullptr) = 1;
+    const volatile uintptr_t addr = 0x40u;
+    *reinterpret_cast<volatile int*>(addr) = 1;
 }
 
 bool thread_ready() noexcept
