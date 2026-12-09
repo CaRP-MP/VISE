@@ -16,13 +16,14 @@
 //                               model_hash, x, y, z, heading_radians)
 //   model_hash   the model's 64-bit hash as a hex string ("0x...") or number
 //   x, y         must satisfy |x| < 32768 and |y| < 32768 (the game's bound)
-//   returns      1 when the game queued the request, 0 when it did not
+//   returns      1 when the game queued the request, 0 while the model is
+//                still loading (call again), -1 when the coordinates are
+//                outside the game's bound
 //
 // The ped arrives as a normal ambient ped. This call supplies no handle, so a
 // caller can only make it a mission entity or delete it when it already has
 // that handle from another source. The model is requested from streaming
-// first; a model that is still loading simply arrives later, so callers may
-// retry.
+// first; while it is still loading the call returns 0 and is safe to repeat.
 
 #include <vise.h>
 #include <vise/fault_guard.hpp>
@@ -42,6 +43,7 @@ inline constexpr uint32_t ped_spawn_native_args = 4u; // model + v3 + heading
 // points at 32-byte-aligned arg/result qword arrays.
 struct PedSpawnGame {
     void* request_model = nullptr; // STREAMING::REQUEST_MODEL (model)
+    void* model_loaded = nullptr;  // STREAMING::HAS_MODEL_LOADED (model)
     void* create_ped = nullptr;    // PED::_CREATE_PED_OUTFIT (13 cells)
 };
 

@@ -27,6 +27,8 @@ struct Ctx {
 
 int g_request_calls = 0;
 uint64_t g_request_model = 0u;
+int g_loaded_calls = 0;
+uint64_t g_loaded_result = 1u;
 int g_create_calls = 0;
 uint64_t g_create_args[13]{};
 uint64_t g_create_result = 0x1234u;
@@ -36,6 +38,12 @@ void fake_request_model(Ctx* ctx)
     ++g_request_calls;
     g_request_model = ctx->args[0];
     ctx->result[0] = 0u;
+}
+
+void fake_model_loaded(Ctx* ctx)
+{
+    ++g_loaded_calls;
+    ctx->result[0] = g_loaded_result;
 }
 
 void fake_create_ped(Ctx* ctx)
@@ -66,6 +74,8 @@ void reset_fakes()
 {
     g_request_calls = 0;
     g_request_model = 0u;
+    g_loaded_calls = 0;
+    g_loaded_result = 1u;
     g_create_calls = 0;
     for (auto& arg : g_create_args)
         arg = 0u;
@@ -89,6 +99,7 @@ void test_submits_both_natives_with_expected_cells()
     reset_fakes();
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
     native.thread_ready = &thread_ready;
 
@@ -118,6 +129,7 @@ void test_rejects_bad_input_without_calling_the_game()
     reset_fakes();
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
     native.thread_ready = &thread_ready;
 
@@ -141,6 +153,7 @@ void test_refuses_game_bounds_without_calling_the_game()
     reset_fakes();
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
     native.thread_ready = &thread_ready;
 
@@ -148,11 +161,11 @@ void test_refuses_game_bounds_without_calling_the_game()
     for (const float value : outside) {
         auto east_west = valid_call(1u, value, 0.0f, 30.0f, 0.0f);
         CHECK(vise::core::ped_spawn_native(&native, east_west) == VISE_OK);
-        CHECK(east_west.return_i32() == 0);
+        CHECK(east_west.return_i32() == -1);
 
         auto north_south = valid_call(1u, 0.0f, value, 30.0f, 0.0f);
         CHECK(vise::core::ped_spawn_native(&native, north_south) == VISE_OK);
-        CHECK(north_south.return_i32() == 0);
+        CHECK(north_south.return_i32() == -1);
     }
     CHECK(g_request_calls == 0);
     CHECK(g_create_calls == 0);
@@ -170,6 +183,7 @@ void test_reports_game_refusal()
     g_create_result = 0u;
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
     native.thread_ready = &thread_ready;
 
@@ -185,6 +199,7 @@ void test_refuses_off_thread()
     reset_fakes();
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
     native.thread_ready = &thread_not_ready;
 
@@ -193,11 +208,30 @@ void test_refuses_off_thread()
     CHECK(g_request_calls == 0);
 }
 
+void test_a_loading_model_does_not_submit_a_create()
+{
+    reset_fakes();
+    g_loaded_result = 0u;
+    vise::core::PedSpawnNative native{};
+    native.game.request_model = reinterpret_cast<void*>(&fake_request_model);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
+    native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
+    native.thread_ready = &thread_ready;
+
+    auto ctx = valid_call(1u, 0.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(vise::core::ped_spawn_native(&native, ctx) == VISE_OK);
+    CHECK(ctx.return_i32() == 0);
+    CHECK(g_request_calls == 1);
+    CHECK(g_loaded_calls == 1);
+    CHECK(g_create_calls == 0);
+}
+
 void test_a_fault_disables_the_native()
 {
     reset_fakes();
     vise::core::PedSpawnNative native{};
     native.game.request_model = reinterpret_cast<void*>(&fault_handler);
+    native.game.model_loaded = reinterpret_cast<void*>(&fake_model_loaded);
     native.game.create_ped = reinterpret_cast<void*>(&fake_create_ped);
     native.thread_ready = &thread_ready;
 
@@ -218,6 +252,7 @@ int main()
     test_refuses_game_bounds_without_calling_the_game();
     test_reports_game_refusal();
     test_refuses_off_thread();
+    test_a_loading_model_does_not_submit_a_create();
     test_a_fault_disables_the_native();
     if (g_failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", g_failures);

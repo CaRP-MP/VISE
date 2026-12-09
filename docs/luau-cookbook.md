@@ -749,14 +749,14 @@ Before shipping your mod ZIP:
 local model = "0x..." -- a 64-bit model hash from ENTITY::GET_ENTITY_MODEL
 local ok = vise.native.call("VISE::_CREATE_PED", "u64,v3,f32->i32",
                             model, x, y, z, heading)
--- 1 = the game queued the request; 0 / an error = it did not
+-- 1 = queued; 0 = model still loading, call again; -1 = outside the game's bound
 ```
 
-- `x` and `y` must satisfy `|x| < 32768` and `|y| < 32768`; the game refuses anything outside that bound. The native returns `0` for those requests without calling the game.
+- `x` and `y` must satisfy `|x| < 32768` and `|y| < 32768`; the game refuses anything outside that bound and the native returns `-1` without calling the game.
 - The call does not block and does not return the ped. The game queues the spawn. Polling `PED::GET_CLOSEST_PED` at the same point and comparing `ENTITY::GET_ENTITY_MODEL` with the model you asked for **cannot reliably identify the spawned ped**: if an existing ped of the same model is closer, the poll selects that ped instead. Bind only a handle you already know, not one a poll guessed.
-- `STREAMING::REQUEST_MODEL` is called for you. A model that is still loading arrives later; the call itself only queues the request.
+- `STREAMING::REQUEST_MODEL` is called for you, and the native checks `STREAMING::HAS_MODEL_LOADED` first. While the model is still loading it returns `0`; call again next tick. Only a loaded model is submitted, so do not treat `0` as success.
 - The ped is a normal ambient ped. If you have its handle from another source, make it a mission entity when it must survive streaming, and delete it when the player leaves.
-- The native is registered only on build `1.0.2.1`, where `PED::_CREATE_PED_OUTFIT` (`0x04BC8DC0`) and `STREAMING::REQUEST_MODEL` (`0x04461060`) are verified. On another build it is absent; check `vise.native.resolve("VISE::_CREATE_PED")`.
+- The native is registered only on build `1.0.2.1`, where `PED::_CREATE_PED_OUTFIT` (`0x04BC8DC0`), `STREAMING::REQUEST_MODEL` (`0x04461060`) and `STREAMING::HAS_MODEL_LOADED` (`0x044695E0`) are verified. On another build it is absent; check `vise.native.resolve("VISE::_CREATE_PED")`.
 
 A complete request: press F7 to ask for one ped 30 m behind the player.
 

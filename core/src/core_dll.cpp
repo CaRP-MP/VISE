@@ -706,15 +706,20 @@ std::string offer_ped_spawn(uint64_t image_base,
     // native rather than a call into whatever now sits at these RVAs.
     constexpr uint32_t create_ped_rva = 0x04BC8DC0u;   // PED::_CREATE_PED_OUTFIT
     constexpr uint32_t request_model_rva = 0x04461060u; // STREAMING::REQUEST_MODEL
+    constexpr uint32_t model_loaded_rva = 0x044695E0u; // STREAMING::HAS_MODEL_LOADED
     const uint64_t create_ped = image_base + create_ped_rva;
     const uint64_t request_model = image_base + request_model_rva;
+    const uint64_t model_loaded = image_base + model_loaded_rva;
     if (!is_exec_in_image_bounds(create_ped, image_base, image_size))
         return "PED::_CREATE_PED_OUTFIT is not executable game code";
     if (!is_exec_in_image_bounds(request_model, image_base, image_size))
         return "STREAMING::REQUEST_MODEL is not executable game code";
+    if (!is_exec_in_image_bounds(model_loaded, image_base, image_size))
+        return "STREAMING::HAS_MODEL_LOADED is not executable game code";
 
     state.game.create_ped = reinterpret_cast<void*>(create_ped);
     state.game.request_model = reinterpret_cast<void*>(request_model);
+    state.game.model_loaded = reinterpret_cast<void*>(model_loaded);
     state.thread_ready = &has_valid_title_thread_tls;
     state.on_fault = &log_ped_spawn_fault;
     if (registry.contains(vise::core::ped_spawn_native_hash) ||

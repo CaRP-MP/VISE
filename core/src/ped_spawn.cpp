@@ -101,17 +101,30 @@ vise_status_t ped_spawn_native(void* user, NativeCallContext& ctx) noexcept
     // The game's validator refuses these coordinates, so report the refusal
     // without submitting a call the game would ignore.
     if (std::fabs(x) >= kSpawnCoordLimit || std::fabs(y) >= kSpawnCoordLimit) {
-        ctx.set_return_i32(0);
+        ctx.set_return_i32(-1);
         return VISE_OK;
     }
 
     // Ask streaming to bring the model in. A model that is not ready yet can
-    // still be spawned; the game finishes the request on its own.
+    // still be spawned later; the caller retries with the same request.
     uint64_t request_args[1]{model};
     if (!call_handler(native, "request_model", native.game.request_model,
                       request_args, 1u, nullptr)) {
         native.disabled.store(true, std::memory_order_release);
         return VISE_ERR_INTERNAL;
+    }
+
+    uint64_t loaded = 0u;
+    if (!call_handler(native, "model_loaded", native.game.model_loaded,
+                      request_args, 1u, &loaded)) {
+        native.disabled.store(true, std::memory_order_release);
+        return VISE_ERR_INTERNAL;
+    }
+    if (loaded == 0u) {
+        // 0 means "still loading, call again". Do not submit a create for a
+        // model the game cannot resolve yet.
+        ctx.set_return_i32(0);
+        return VISE_OK;
     }
 
     // PED::_CREATE_PED_OUTFIT (13 cells), the same call vise-menu's async
